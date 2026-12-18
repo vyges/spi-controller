@@ -140,7 +140,9 @@ module spi_controller #(
     
     // APB Response Logic
     assign pready_o = 1'b1;  // Always ready for single-cycle transfers
-    assign pslverr_o = 1'b0; // No errors for valid addresses
+    // PSLVERR on an access outside the eight documented registers (word aligned, 0x00 to 0x1C).
+    wire   reg_mapped = (paddr_i[1:0] == 2'b00) && (paddr_i[7:0] <= 8'h1C);
+    assign pslverr_o  = psel_i && penable_i && !reg_mapped;
     
     // RX FIFO Read Logic
     assign rx_fifo_rd = psel_i && penable_i && !pwrite_i && (paddr_i[7:0] == 8'h0C);
