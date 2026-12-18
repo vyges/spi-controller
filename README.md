@@ -105,6 +105,50 @@ module spi_controller #(
 | 0x18 | INT | R/W | Interrupt configuration |
 | 0x1C | MODE | R/W | SPI mode and timing configuration |
 
+### Register fields
+
+All registers are 32 bits; unlisted bits are reserved (write 0). Settings marked *per word* are taken when a
+word starts and hold until it completes.
+
+**CTRL (0x00)**, reset 0
+- Bit 0 EN: a word may start.
+- Bit 1 TX_EN: words are taken from the TX FIFO.
+- Bit 2 RX_EN: received words are written to the RX FIFO.
+- Bit 3 CS_EN: drive the chip selects in SS (*per word*); with CS_EN = 0 no chip select falls.
+- Bit 5 LOOPBACK: MISO is taken from MOSI (*per word*).
+- Bit 7 POWER_DOWN: gate the clock while idle with both FIFOs empty.
+- Bits 11:8 SS: chip select mask; a 1 drives that `spi_csn_o` bit low (*per word*). Several may be set.
+- Bits 12, 13, 19:16: error recovery, auto retry and retry count (not covered by the formal campaign).
+
+**STAT (0x04)**, read only
+- Bit 0 TX FIFO full; bit 1 RX FIFO empty; bit 2 busy (a word is in progress); bit 4 TX FIFO overflow and bit 5
+  RX FIFO underflow (sticky, cleared by reading STAT); bit 6 timeout; bits 15:8 TX FIFO level; bits 23:16 RX FIFO
+  level.
+
+**TXDATA (0x08)**, write only: the word enters the TX FIFO in the write access. 8- and 16-bit words use the low
+bits; MSB is sent first.
+
+**RXDATA (0x0C)**, read only: pops the RX FIFO; the received word is right aligned.
+
+**BAUD (0x10)**, reset 10
+- Bits 15:0: SCLK period in clock cycles (values below 2 act as 2). 100 MHz / 100 = 1 MHz. An odd value makes
+  the first half period the longer one.
+
+**FIFO (0x14)**: read/write storage, reset 16; writing it has no effect on the FIFOs.
+
+**INT (0x18)**, reset 0: interrupt enables, `spi_irq_o` is registered.
+- Bit 0 TX FIFO empty; bit 1 RX FIFO full; bit 2 word complete; bit 3 error (timeout, TX overflow or RX underflow).
+
+**MODE (0x1C)**, reset mode 0 with the word width of `DATA_WIDTH`
+- Bit 0 CPOL, bit 1 CPHA (*per word*).
+- Bits 3:2 word width: 00 = 8, 01 = 16, 1x = 32 bits (*per word*).
+- Bits 15:8 CS delay: clock cycles from chip select falling to the first SCLK half period (*per word*).
+
+**Chip select timing.** Chip select is low only while one word is in progress and rises about two clock cycles
+after the word's last SCLK edge; there is no setting to hold it across words or to lengthen the end gap. A
+transaction longer than 32 bits (for example a multi-byte burst read) therefore cannot be sent as one chip-select
+frame.
+
 ## SPI Modes
 
 | Mode | CPOL | CPHA | Clock Idle | Data Sampled |
