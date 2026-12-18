@@ -211,7 +211,7 @@ module spi_protocol_engine #(
     assign done_o = (current_state == STOP && clk_counter == 0 && spi_clk_internal == cpol);
     
     // Data interface
-    assign tx_ready_o = (current_state == IDLE);
+    assign tx_ready_o = (current_state == IDLE) && enable_i && tx_valid_i;  // pop only the word that starts
     assign rx_data_o = rx_shift_reg;
     assign rx_valid_o = done_o;
 
