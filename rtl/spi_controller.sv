@@ -145,19 +145,10 @@ module spi_controller #(
     // RX FIFO Read Logic
     assign rx_fifo_rd = psel_i && penable_i && !pwrite_i && (paddr_i[7:0] == 8'h0C);
     
-    // TX Data Register Write
-    always_ff @(posedge pclk_i or negedge presetn_i) begin
-        if (!presetn_i) begin
-            txdata_reg <= 32'h0;
-        end else begin
-            if (psel_i && penable_i && pwrite_i && (paddr_i[7:0] == 8'h08)) begin
-                txdata_reg <= pwdata_i;
-                tx_fifo_wr <= 1'b1;
-            end else begin
-                tx_fifo_wr <= 1'b0;
-            end
-        end
-    end
+    // TX Data Register Write: the word enters the TX FIFO in the access cycle that writes TXDATA, so
+    // STAT and the TX-empty interrupt see it as soon as the bus has accepted it.
+    assign tx_fifo_wr = psel_i && penable_i && pwrite_i && (paddr_i[7:0] == 8'h08);
+    assign txdata_reg = pwdata_i;
     
     // Status Register with enhanced functionality and error detection
     assign stat_reg = {
