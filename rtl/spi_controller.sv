@@ -163,8 +163,8 @@ module spi_controller #(
         tx_level8,               // TX FIFO level (bits 15:8)
         1'b0,                    // Reserved (bit 7)
         spi_timeout,             // Timeout (bit 6)
-        rx_fifo_underflow,       // RX FIFO underflow (bit 5)
-        tx_fifo_overflow,        // TX FIFO overflow (bit 4)
+        rx_udf_sticky,           // RX FIFO underflow (bit 5)
+        tx_ovf_sticky,           // TX FIFO overflow (bit 4)
         1'b0,                    // Reserved (bit 3)
         spi_busy,                // SPI busy (bit 2)
         rx_fifo_empty,           // RX FIFO empty (bit 1)
@@ -255,6 +255,19 @@ module spi_controller #(
     // FIFO overflow/underflow detection
     assign tx_fifo_overflow = tx_fifo_wr && tx_fifo_full;
     assign rx_fifo_underflow = rx_fifo_rd && rx_fifo_empty;
+
+    // STAT reports each error until software reads STAT; an error in the reading cycle stays set.
+    logic tx_ovf_sticky, rx_udf_sticky;
+    wire  stat_read = psel_i && penable_i && !pwrite_i && (paddr_i[7:0] == 8'h04);
+    always_ff @(posedge pclk_i or negedge presetn_i) begin
+        if (!presetn_i) begin
+            tx_ovf_sticky <= 1'b0;
+            rx_udf_sticky <= 1'b0;
+        end else begin
+            tx_ovf_sticky <= tx_fifo_overflow || (tx_ovf_sticky && !stat_read);
+            rx_udf_sticky <= rx_fifo_underflow || (rx_udf_sticky && !stat_read);
+        end
+    end
     
     // Power management logic
     assign power_down_mode = ctrl_reg[7];  // Power down bit
