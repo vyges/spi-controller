@@ -76,8 +76,8 @@ module spi_protocol_engine #(
     logic cpol;  // Clock polarity
     logic cpha;  // Clock phase
     
-    assign cpol = mode_i[1];  // CPOL = mode[1]
-    assign cpha = mode_i[0];  // CPHA = mode[0]
+    assign cpol = mode_i[0];  // MODE bit 0 = CPOL (register map)
+    assign cpha = mode_i[1];  // MODE bit 1 = CPHA
     
     // Clock divider
     always_ff @(posedge clk_i or negedge reset_n_i) begin
