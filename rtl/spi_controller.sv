@@ -98,8 +98,6 @@ module spi_controller #(
     // Power management signals
     logic        power_down_mode;
     logic        clock_gated;
-    logic        spi_clk_gated;
-    logic        fifo_clk_gated;
     
     // Multi-slave support signals
     logic [3:0]  slave_select;
@@ -181,7 +179,7 @@ module spi_controller #(
         .DATA_WIDTH(32),
         .FIFO_DEPTH(FIFO_DEPTH)
     ) tx_fifo (
-        .clk_i(fifo_clk_gated),
+        .clk_i(pclk_i),
         .reset_n_i(presetn_i),
         .wr_i(tx_fifo_wr),
         .rd_i(tx_fifo_rd),
@@ -196,7 +194,7 @@ module spi_controller #(
         .DATA_WIDTH(32),
         .FIFO_DEPTH(FIFO_DEPTH)
     ) rx_fifo (
-        .clk_i(fifo_clk_gated),
+        .clk_i(pclk_i),
         .reset_n_i(presetn_i),
         .wr_i(rx_fifo_wr_enabled),
         .rd_i(rx_fifo_rd),
@@ -211,7 +209,7 @@ module spi_controller #(
     spi_protocol_engine #(
         .DATA_WIDTH(DATA_WIDTH)
     ) spi_engine (
-        .clk_i(spi_clk_gated),
+        .clk_i(pclk_i),
         .reset_n_i(presetn_i),
         .enable_i(ctrl_reg[0]),                    // EN bit
         .tx_enable_i(ctrl_reg[1]),                 // TX_EN bit
@@ -264,8 +262,8 @@ module spi_controller #(
     // Power management logic
     assign power_down_mode = ctrl_reg[7];  // Power down bit
     assign clock_gated = power_down_mode && !spi_busy && tx_fifo_empty && rx_fifo_empty;
-    assign spi_clk_gated = clock_gated ? 1'b0 : pclk_i;
-    assign fifo_clk_gated = pclk_i;  // FIFO clock should always be active for APB access
+    // Every register runs on pclk_i. A clock gate built from logic glitches and splits the design into
+    // two clock domains; clock_gated is the idle condition an integration-level clock-gate cell may use.
     
     // Multi-slave control logic
     assign slave_select = ctrl_reg[11:8];  // Slave select bits
