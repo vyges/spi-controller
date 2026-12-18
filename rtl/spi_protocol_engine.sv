@@ -1,218 +1,147 @@
 //=============================================================================
 // Module Name: spi_protocol_engine
 //=============================================================================
-// Description: SPI protocol engine that implements all 4 SPI modes with
-//              configurable clock polarity (CPOL) and clock phase (CPHA).
-//              Supports configurable baud rate and data width.
+// Description: SPI master serial engine. One word per start: the settings are
+//              taken when the word starts and hold until it completes.
 //
-// Features:
-// - Support for all 4 SPI modes (0, 1, 2, 3)
-// - Configurable clock polarity and phase
-// - Configurable baud rate divider
-// - Configurable data width (8, 16, 32 bits)
-// - Busy and done status indicators
-// - Loopback mode support
-// - Individual TX/RX/CS enable control
+// - SCLK period is CLOCK_DIV pclk cycles (values below 2 run as 2); the first
+//   half period is the longer one when CLOCK_DIV is odd.
+// - CPHA 0: the first bit is on MOSI before the first (leading) edge; MISO is
+//   sampled on leading edges and MOSI changes on trailing edges.
+//   CPHA 1: MOSI changes on leading edges; MISO is sampled on trailing edges.
+// - A word is 8, 16 or 32 bits (width code 00, 01, 1x), MSB first; the
+//   received word is right aligned.
+// - CS delay: that many cycles between chip select and the first SCLK edge's
+//   half period.
 //
-// SPI Modes:
-// - Mode 0: CPOL=0, CPHA=0 (clock idle low, data sampled on rising edge)
-// - Mode 1: CPOL=0, CPHA=1 (clock idle low, data sampled on falling edge)
-// - Mode 2: CPOL=1, CPHA=0 (clock idle high, data sampled on falling edge)
-// - Mode 3: CPOL=1, CPHA=1 (clock idle high, data sampled on rising edge)
-//
-// Author: Shivaram Mysore
+// Author: shivaram@vyges.com
 // License: Apache-2.0
 //=============================================================================
 
-module spi_protocol_engine #(
-    parameter int DATA_WIDTH = 8       // Data width: 8, 16, or 32 bits
-) (
-    // Clock and Reset
+module spi_protocol_engine (
     input  logic        clk_i,          // System clock input
     input  logic        reset_n_i,      // Reset input (active low)
-    
-    // Control Interface
-    input  logic        enable_i,       // Enable SPI engine
-    input  logic        tx_enable_i,    // Enable transmitter
-    input  logic        rx_enable_i,    // Enable receiver
-    input  logic        cs_enable_i,    // Enable chip select
-    input  logic        loopback_i,     // Enable loopback mode
-    input  logic [1:0]  mode_i,         // SPI mode (0-3)
-    input  logic [15:0] baud_div_i,     // Baud rate divider
-    input  logic [7:0]  cs_delay_i,     // Chip select delay
-    
-    // Data Interface
-    input  logic [DATA_WIDTH-1:0] tx_data_i,      // Transmit data
-    input  logic                  tx_valid_i,     // Transmit data valid
-    output logic                  tx_ready_o,     // Transmit ready
-    
-    output logic [DATA_WIDTH-1:0] rx_data_o,      // Receive data
-    output logic                  rx_valid_o,     // Receive data valid
-    
-    // SPI Interface
+    input  logic        enable_i,       // A word may start
+    input  logic        cpol_i,         // Clock polarity (MODE)
+    input  logic        cpha_i,         // Clock phase (MODE)
+    input  logic [1:0]  width_i,        // Word width code (MODE): 00 = 8, 01 = 16, 1x = 32
+    input  logic [15:0] baud_div_i,     // SCLK period in clk_i cycles
+    input  logic [7:0]  cs_delay_i,     // Cycles between chip select and the first half period
+    input  logic [31:0] tx_data_i,      // Transmit word (low bits for 8 and 16)
+    input  logic        tx_valid_i,     // A transmit word is waiting
+    output logic        tx_ready_o,     // The word starts this cycle (pops it)
+    output logic [31:0] rx_data_o,      // Received word, right aligned
+    output logic        rx_valid_o,     // Received word valid (one cycle)
     output logic        spi_clk_o,      // SPI clock output
     output logic        spi_mosi_o,     // SPI master out, slave in
     input  logic        spi_miso_i,     // SPI master in, slave out
-    
-    // Status
-    output logic        busy_o,         // SPI engine busy
-    output logic        done_o          // Transfer complete
+    output logic        busy_o,         // A word is in progress
+    output logic        done_o          // The word completes (one cycle)
 );
 
-    // Local parameters
-    localparam int COUNTER_WIDTH = 16;
-    localparam int BIT_COUNTER_WIDTH = $clog2(DATA_WIDTH);
-    
-    // Internal signals
-    logic [COUNTER_WIDTH-1:0] clk_counter;      // Clock divider counter
-    logic                     spi_clk_internal; // Internal SPI clock
-    logic [BIT_COUNTER_WIDTH-1:0] bit_counter;  // Bit counter (0 to DATA_WIDTH-1)
-    logic [DATA_WIDTH-1:0]    tx_shift_reg;     // Transmit shift register
-    logic [DATA_WIDTH-1:0]    rx_shift_reg;     // Receive shift register
-    logic [7:0]               cs_delay_counter; // Chip select delay counter
-    logic                     cs_delay_active;  // Chip select delay active
-    
-    // SPI mode decoding
-    logic cpol;  // Clock polarity
-    logic cpha;  // Clock phase
-    
-    assign cpol = mode_i[0];  // MODE bit 0 = CPOL (register map)
-    assign cpha = mode_i[1];  // MODE bit 1 = CPHA
-    
-    // Clock divider
-    always_ff @(posedge clk_i or negedge reset_n_i) begin
-        if (!reset_n_i) begin
-            clk_counter <= '0;
-            spi_clk_internal <= 1'b0;  // Idle level of CPOL at its reset value (MODE resets to 0); a reset value must be a constant
-        end else if (enable_i && busy_o) begin
-            if (clk_counter >= baud_div_i - 1) begin
-                clk_counter <= '0;
-                spi_clk_internal <= ~spi_clk_internal;
-            end else begin
-                clk_counter <= clk_counter + 1;
-            end
-        end else begin
-            clk_counter <= '0;
-            spi_clk_internal <= cpol;  // Return to idle state
-        end
-    end
-    
-    // SPI clock output (with polarity)
-    assign spi_clk_o = spi_clk_internal;
-    
-    // Main state machine
     typedef enum logic [2:0] {
-        IDLE,
-        START,
-        CS_DELAY,
-        TRANSFER,
-        STOP
+        ST_IDLE,
+        ST_DELAY,
+        ST_XFER,
+        ST_TAIL,
+        ST_DONE
     } state_t;
-    
-    state_t current_state, next_state;
-    
-    // State register
+
+    state_t      state;
+    logic        cpol_q, cpha_q;
+    logic [5:0]  width_q;
+    logic [15:0] div_q;
+    logic [7:0]  delay_q;
+    logic [31:0] tx_shift, rx_shift;
+    logic [6:0]  edge_cnt;
+    logic [15:0] cnt;
+    logic        sclk_q;
+    logic        sample_q;
+
+    // A word starts only once SCLK sits at the CPOL it will use, so a CPOL change never shows as an
+    // SCLK edge after chip select asserts.
+    wire         start       = (state == ST_IDLE) && enable_i && tx_valid_i && (sclk_q == cpol_i);
+    wire [5:0]   width_d     = width_i[1] ? 6'd32 : (width_i[0] ? 6'd16 : 6'd8);
+    wire [15:0]  div_eff     = (div_q < 16'd2) ? 16'd2 : div_q;
+    wire [15:0]  half_short  = div_eff >> 1;
+    wire [15:0]  half_long   = div_eff - half_short;
+    wire [15:0]  half        = edge_cnt[0] ? half_short : half_long;
+    wire         tick        = (state == ST_XFER) && (cnt == half - 16'd1);
+    wire         sample_edge = (edge_cnt[0] == cpha_q);
+    wire         shift_edge  = cpha_q ? (!edge_cnt[0] && (edge_cnt != 7'd0)) : edge_cnt[0];
+    wire         last_edge   = (edge_cnt == {width_q, 1'b0} - 7'd1);
+
     always_ff @(posedge clk_i or negedge reset_n_i) begin
         if (!reset_n_i) begin
-            current_state <= IDLE;
+            state    <= ST_IDLE;
+            cpol_q   <= 1'b0;
+            cpha_q   <= 1'b0;
+            width_q  <= 6'd8;
+            div_q    <= 16'd2;
+            delay_q  <= 8'd0;
+            tx_shift <= '0;
+            rx_shift <= '0;
+            edge_cnt <= '0;
+            cnt      <= '0;
+            sclk_q   <= 1'b0;
+            sample_q <= 1'b0;
         end else begin
-            current_state <= next_state;
+            sample_q <= tick && sample_edge;
+            if (sample_q) begin
+                rx_shift <= {rx_shift[30:0], spi_miso_i};
+            end
+            case (state)
+                ST_IDLE: begin
+                    sclk_q <= cpol_i;
+                    if (start) begin
+                        cpol_q   <= cpol_i;
+                        cpha_q   <= cpha_i;
+                        width_q  <= width_d;
+                        div_q    <= baud_div_i;
+                        delay_q  <= cs_delay_i;
+                        tx_shift <= tx_data_i;
+                        rx_shift <= '0;
+                        edge_cnt <= '0;
+                        cnt      <= '0;
+                        state    <= (cs_delay_i == 8'd0) ? ST_XFER : ST_DELAY;
+                    end
+                end
+                ST_DELAY: begin
+                    if (cnt == {8'd0, delay_q} - 16'd1) begin
+                        cnt   <= '0;
+                        state <= ST_XFER;
+                    end else begin
+                        cnt <= cnt + 16'd1;
+                    end
+                end
+                ST_XFER: begin
+                    if (tick) begin
+                        cnt      <= '0;
+                        sclk_q   <= ~sclk_q;
+                        edge_cnt <= edge_cnt + 7'd1;
+                        if (shift_edge) begin
+                            tx_shift <= {tx_shift[30:0], 1'b0};
+                        end
+                        if (last_edge) begin
+                            state <= ST_TAIL;
+                        end
+                    end else begin
+                        cnt <= cnt + 16'd1;
+                    end
+                end
+                ST_TAIL: state <= ST_DONE;   // the last sample is captured in this cycle
+                ST_DONE: state <= ST_IDLE;
+                default: state <= ST_IDLE;
+            endcase
         end
     end
-    
-    // Next state logic
-    always_comb begin
-        next_state = current_state;
-        
-        case (current_state)
-            IDLE: begin
-                if (enable_i && tx_valid_i) begin
-                    next_state = START;
-                end
-            end
-            
-            START: begin
-                if (cs_delay_i == 0) begin
-                    next_state = TRANSFER;
-                end else begin
-                    next_state = CS_DELAY;
-                end
-            end
-            
-            CS_DELAY: begin
-                if (cs_delay_counter >= cs_delay_i) begin
-                    next_state = TRANSFER;
-                end
-            end
-            
-            TRANSFER: begin
-                if (bit_counter == (DATA_WIDTH-1) && clk_counter == 0 && spi_clk_internal == (cpol ^ cpha)) begin
-                    next_state = STOP;
-                end
-            end
-            
-            STOP: begin
-                if (clk_counter == 0 && spi_clk_internal == cpol) begin
-                    next_state = IDLE;
-                end
-            end
-            
-            default: next_state = IDLE;
-        endcase
-    end
-    
-    // Bit counter
-    always_ff @(posedge clk_i or negedge reset_n_i) begin
-        if (!reset_n_i) begin
-            bit_counter <= '0;
-        end else if (current_state == IDLE) begin
-            bit_counter <= '0;
-        end else if (current_state == TRANSFER && clk_counter == 0 && spi_clk_internal == (cpol ^ cpha)) begin
-            bit_counter <= bit_counter + 1;
-        end
-    end
-    
-    // Chip select delay counter
-    always_ff @(posedge clk_i or negedge reset_n_i) begin
-        if (!reset_n_i) begin
-            cs_delay_counter <= '0;
-        end else if (current_state == IDLE) begin
-            cs_delay_counter <= '0;
-        end else if (current_state == CS_DELAY) begin
-            cs_delay_counter <= cs_delay_counter + 1;
-        end
-    end
-    
-    // Transmit shift register
-    always_ff @(posedge clk_i or negedge reset_n_i) begin
-        if (!reset_n_i) begin
-            tx_shift_reg <= '0;
-        end else if (current_state == IDLE && tx_valid_i) begin
-            tx_shift_reg <= tx_data_i;
-        end else if (current_state == TRANSFER && clk_counter == 0 && spi_clk_internal == (cpol ^ cpha)) begin
-            tx_shift_reg <= {tx_shift_reg[DATA_WIDTH-2:0], 1'b0};
-        end
-    end
-    
-    // Receive shift register
-    always_ff @(posedge clk_i or negedge reset_n_i) begin
-        if (!reset_n_i) begin
-            rx_shift_reg <= '0;
-        end else if (current_state == TRANSFER && clk_counter == 0 && spi_clk_internal == (cpol ^ ~cpha)) begin
-            rx_shift_reg <= {rx_shift_reg[DATA_WIDTH-2:0], spi_miso_i};
-        end
-    end
-    
-    // Output assignments
-    assign spi_mosi_o = tx_shift_reg[DATA_WIDTH-1];
-    
-    // Status signals
-    assign busy_o = (current_state != IDLE);
-    assign done_o = (current_state == STOP && clk_counter == 0 && spi_clk_internal == cpol);
-    
-    // Data interface
-    assign tx_ready_o = (current_state == IDLE) && enable_i && tx_valid_i;  // pop only the word that starts
-    assign rx_data_o = rx_shift_reg;
+
+    assign spi_clk_o  = sclk_q;
+    assign spi_mosi_o = (width_q == 6'd32) ? tx_shift[31] : (width_q == 6'd16) ? tx_shift[15] : tx_shift[7];
+    assign tx_ready_o = start;
+    assign busy_o     = (state != ST_IDLE);
+    assign done_o     = (state == ST_DONE);
+    assign rx_data_o  = rx_shift;
     assign rx_valid_o = done_o;
 
-endmodule 
+endmodule

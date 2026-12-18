@@ -49,6 +49,9 @@ module spi_controller #(
 );
 
     // Internal signals
+    // MODE resets to mode 0 with DATA_WIDTH as its word width code (00 = 8, 01 = 16, 10 = 32).
+    localparam logic [31:0] MODE_RESET = (DATA_WIDTH == 32) ? 32'h8 : (DATA_WIDTH == 16) ? 32'h4 : 32'h0;
+
     logic [31:0] ctrl_reg;      // Control register
     logic [31:0] stat_reg;      // Status register
     logic [31:0] txdata_reg;    // TX data register
@@ -76,8 +79,7 @@ module spi_controller #(
     // SPI protocol signals
     logic        spi_busy;
     logic        spi_done;
-    logic [DATA_WIDTH-1:0] spi_tx_data;
-    logic [DATA_WIDTH-1:0] spi_rx_data;
+    logic [31:0] spi_rx_data;               // received word, right aligned
     logic        spi_data_valid;
     logic        spi_data_ready;
     
@@ -110,7 +112,7 @@ module spi_controller #(
             baud_reg <= 32'h0000000A;  // Default divider = 10
             fifo_reg <= 32'h00000010;  // Default FIFO depth = 16
             int_reg <= 32'h0;
-            mode_reg <= 32'h0;         // Default SPI mode 0
+            mode_reg <= MODE_RESET;    // SPI mode 0, word width from DATA_WIDTH
         end else begin
             if (psel_i && penable_i && pwrite_i) begin
                 case (paddr_i[7:0])
@@ -195,7 +197,7 @@ module spi_controller #(
         .reset_n_i(presetn_i),
         .wr_i(rx_fifo_wr_enabled),
         .rd_i(rx_fifo_rd),
-        .data_i({{(32-DATA_WIDTH){1'b0}}, spi_rx_data}),
+        .data_i(spi_rx_data),
         .data_o(rx_fifo_data),
         .full_o(rx_fifo_full),
         .empty_o(rx_fifo_empty),
@@ -203,28 +205,23 @@ module spi_controller #(
     );
     
     // Enhanced SPI Protocol Engine with additional control and power management
-    spi_protocol_engine #(
-        .DATA_WIDTH(DATA_WIDTH)
-    ) spi_engine (
+    spi_protocol_engine spi_engine (
         .clk_i(pclk_i),
         .reset_n_i(presetn_i),
-        .enable_i(ctrl_reg[0]),                    // EN bit
-        .tx_enable_i(ctrl_reg[1]),                 // TX_EN bit
-        .rx_enable_i(ctrl_reg[2]),                 // RX_EN bit
-        .cs_enable_i(ctrl_reg[3]),                 // CS_EN bit
-        .loopback_i(ctrl_reg[5]),                  // LOOPBACK bit
-        .mode_i(mode_reg[1:0]),
-        .baud_div_i(baud_reg[15:0]),
+        .enable_i(ctrl_reg[0]),                    // EN bit: a word may start
+        .cpol_i(mode_reg[0]),                      // MODE.CPOL
+        .cpha_i(mode_reg[1]),                      // MODE.CPHA
+        .width_i(mode_reg[3:2]),                   // MODE.DATA_WIDTH: 00 = 8, 01 = 16, 1x = 32
+        .baud_div_i(baud_reg[15:0]),               // SCLK period in pclk cycles
         .cs_delay_i(mode_reg[15:8]),               // CS delay from mode register
-        .tx_data_i(tx_fifo_data[DATA_WIDTH-1:0]),
+        .tx_data_i(tx_fifo_data),
         .tx_valid_i(!tx_fifo_empty && ctrl_reg[1]), // TX enabled and data available
-        .tx_ready_o(tx_fifo_rd),
+        .tx_ready_o(tx_fifo_rd),                   // the word starts: pop it
         .rx_data_o(spi_rx_data),
         .rx_valid_o(rx_fifo_wr),                   // RX valid
         .spi_clk_o(spi_clk_o),
         .spi_mosi_o(spi_mosi_o),
-        .spi_miso_i(ctrl_reg[5] ? spi_mosi_o : spi_miso_i), // Loopback support
-
+        .spi_miso_i(loopback_q ? spi_mosi_o : spi_miso_i), // Loopback, as set when the word started
         .busy_o(spi_busy),
         .done_o(spi_done)
     );
@@ -277,7 +274,19 @@ module spi_controller #(
     
     // Multi-slave control logic
     assign slave_select = ctrl_reg[11:8];  // Slave select bits
-    assign cs_output = (spi_busy && ctrl_reg[3]) ? ~slave_select : 4'b1111;  // Active low CS
+    // Chip select and loopback are taken when a word starts and hold until it completes.
+    logic [3:0] cs_sel_q;
+    logic       loopback_q;
+    always_ff @(posedge pclk_i or negedge presetn_i) begin
+        if (!presetn_i) begin
+            cs_sel_q   <= 4'h0;
+            loopback_q <= 1'b0;
+        end else if (tx_fifo_rd) begin
+            cs_sel_q   <= ctrl_reg[3] ? slave_select : 4'h0;
+            loopback_q <= ctrl_reg[5];
+        end
+    end
+    assign cs_output = spi_busy ? ~cs_sel_q : 4'b1111;  // Active low CS
     assign spi_csn_o = cs_output;
     
     // Advanced error recovery logic
