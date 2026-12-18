@@ -153,10 +153,14 @@ module spi_controller #(
     assign txdata_reg = pwdata_i;
     
     // Status Register with enhanced functionality and error detection
+    // FIFO levels zero-extended to their 8-bit STAT fields.
+    logic [7:0] tx_level8, rx_level8;
+    assign tx_level8 = 8'(tx_fifo_level);
+    assign rx_level8 = 8'(rx_fifo_level);
     assign stat_reg = {
         8'h0,                    // Reserved
-        rx_fifo_level,           // RX FIFO level (bits 23:16)
-        tx_fifo_level,           // TX FIFO level (bits 15:8)
+        rx_level8,               // RX FIFO level (bits 23:16)
+        tx_level8,               // TX FIFO level (bits 15:8)
         1'b0,                    // Reserved (bit 7)
         spi_timeout,             // Timeout (bit 6)
         rx_fifo_underflow,       // RX FIFO underflow (bit 5)
