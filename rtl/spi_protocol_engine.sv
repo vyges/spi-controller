@@ -13,6 +13,9 @@
 //   received word is right aligned.
 // - CS delay: that many cycles between chip select and the first SCLK edge's
 //   half period.
+// - cs_hold_i: a chip-select frame is held open from the previous word. SCLK
+//   stays where that word left it (its CPOL) while idle, and the next word
+//   starts without the CS delay (chip select is already low).
 //
 // Author: shivaram@vyges.com
 // License: Apache-2.0
@@ -27,6 +30,7 @@ module spi_protocol_engine (
     input  logic [1:0]  width_i,        // Word width code (MODE): 00 = 8, 01 = 16, 1x = 32
     input  logic [15:0] baud_div_i,     // SCLK period in clk_i cycles
     input  logic [7:0]  cs_delay_i,     // Cycles between chip select and the first half period
+    input  logic        cs_hold_i,      // A chip-select frame is held open from the previous word
     input  logic [31:0] tx_data_i,      // Transmit word (low bits for 8 and 16)
     input  logic        tx_valid_i,     // A transmit word is waiting
     output logic        tx_ready_o,     // The word starts this cycle (pops it)
@@ -92,7 +96,9 @@ module spi_protocol_engine (
             end
             case (state)
                 ST_IDLE: begin
-                    sclk_q <= cpol_i;
+                    // Inside a held frame SCLK stays at the frame's CPOL; a word with another CPOL
+                    // cannot start until the frame is released.
+                    sclk_q <= cs_hold_i ? sclk_q : cpol_i;
                     if (start) begin
                         cpol_q   <= cpol_i;
                         cpha_q   <= cpha_i;
@@ -103,7 +109,7 @@ module spi_protocol_engine (
                         rx_shift <= '0;
                         edge_cnt <= '0;
                         cnt      <= '0;
-                        state    <= (cs_delay_i == 8'd0) ? ST_XFER : ST_DELAY;
+                        state    <= (cs_hold_i || (cs_delay_i == 8'd0)) ? ST_XFER : ST_DELAY;
                     end
                 end
                 ST_DELAY: begin

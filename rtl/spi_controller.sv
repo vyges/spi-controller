@@ -167,7 +167,7 @@ module spi_controller #(
         spi_timeout,             // Timeout (bit 6)
         rx_udf_sticky,           // RX FIFO underflow (bit 5)
         tx_ovf_sticky,           // TX FIFO overflow (bit 4)
-        1'b0,                    // Reserved (bit 3)
+        cs_active,               // CS active: a word is in progress or a frame is held (bit 3)
         spi_busy,                // SPI busy (bit 2)
         rx_fifo_empty,           // RX FIFO empty (bit 1)
         tx_fifo_full             // TX FIFO full (bit 0)
@@ -214,6 +214,7 @@ module spi_controller #(
         .width_i(mode_reg[3:2]),                   // MODE.DATA_WIDTH: 00 = 8, 01 = 16, 1x = 32
         .baud_div_i(baud_reg[15:0]),               // SCLK period in pclk cycles
         .cs_delay_i(mode_reg[15:8]),               // CS delay from mode register
+        .cs_hold_i(cs_frame_q),                    // a chip-select frame is held open
         .tx_data_i(tx_fifo_data),
         .tx_valid_i(!tx_fifo_empty && ctrl_reg[1]), // TX enabled and data available
         .tx_ready_o(tx_fifo_rd),                   // the word starts: pop it
@@ -268,25 +269,47 @@ module spi_controller #(
     
     // Power management logic
     assign power_down_mode = ctrl_reg[7];  // Power down bit
-    assign clock_gated = power_down_mode && !spi_busy && tx_fifo_empty && rx_fifo_empty;
+    assign clock_gated = power_down_mode && !spi_busy && !cs_frame_q && tx_fifo_empty && rx_fifo_empty;
     // Every register runs on pclk_i. A clock gate built from logic glitches and splits the design into
     // two clock domains; clock_gated is the idle condition an integration-level clock-gate cell may use.
     
     // Multi-slave control logic
     assign slave_select = ctrl_reg[11:8];  // Slave select bits
-    // Chip select and loopback are taken when a word starts and hold until it completes.
+    // Chip select, CS_HOLD and loopback are taken when a word starts. A word that completes with CS_HOLD
+    // set holds the chip-select frame open: chip select stays low and the next word continues the frame
+    // with the frame's mask (SS and CS_EN are taken only by a frame's first word). The frame ends after a
+    // word that completes with CS_HOLD clear, or, while no word is in progress or starting, when CTRL
+    // clears CS_HOLD or EN or MODE changes CPOL (SCLK must not move while chip select is low).
     logic [3:0] cs_sel_q;
+    logic       cs_hold_q;
+    logic       cs_frame_q;
     logic       loopback_q;
     always_ff @(posedge pclk_i or negedge presetn_i) begin
         if (!presetn_i) begin
             cs_sel_q   <= 4'h0;
+            cs_hold_q  <= 1'b0;
             loopback_q <= 1'b0;
         end else if (tx_fifo_rd) begin
-            cs_sel_q   <= ctrl_reg[3] ? slave_select : 4'h0;
+            if (!cs_frame_q) begin
+                cs_sel_q <= ctrl_reg[3] ? slave_select : 4'h0;
+            end
+            cs_hold_q  <= ctrl_reg[4];
             loopback_q <= ctrl_reg[5];
         end
     end
-    assign cs_output = spi_busy ? ~cs_sel_q : 4'b1111;  // Active low CS
+    wire cs_release = cs_frame_q && !spi_busy && !tx_fifo_rd &&
+                      (!ctrl_reg[4] || !ctrl_reg[0] || (spi_clk_o != mode_reg[0]));
+    always_ff @(posedge pclk_i or negedge presetn_i) begin
+        if (!presetn_i) begin
+            cs_frame_q <= 1'b0;
+        end else if (spi_done) begin
+            cs_frame_q <= cs_hold_q;
+        end else if (cs_release) begin
+            cs_frame_q <= 1'b0;
+        end
+    end
+    wire cs_active = spi_busy || cs_frame_q;
+    assign cs_output = cs_active ? ~cs_sel_q : 4'b1111;  // Active low CS
     assign spi_csn_o = cs_output;
     
     // Advanced error recovery logic

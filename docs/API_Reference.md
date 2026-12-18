@@ -21,7 +21,7 @@
 | 1      | TX_EN           | R/W    | Enable transmitter           |
 | 2      | RX_EN           | R/W    | Enable receiver              |
 | 3      | CS_EN           | R/W    | Enable chip select           |
-| 4      | DMA_EN          | R/W    | Enable DMA mode (reserved)   |
+| 4      | CS_HOLD         | R/W    | Hold chip select after word  |
 | 5      | LOOPBACK        | R/W    | Enable loopback mode         |
 | 6      | Reserved        | R/W    | Reserved                     |
 | 7      | POWER_DOWN      | R/W    | Enable power down mode       |
@@ -40,7 +40,7 @@
 | 0      | TX_FIFO_FULL    | R      | TX FIFO full                 |
 | 1      | RX_FIFO_EMPTY   | R      | RX FIFO empty                |
 | 2      | SPI_BUSY        | R      | SPI engine busy              |
-| 3      | Reserved        | R      | Reserved                     |
+| 3      | CS_ACTIVE       | R      | Word or held CS frame open   |
 | 4      | TX_FIFO_OVERFLOW| R      | TX FIFO overflow             |
 | 5      | RX_FIFO_UNDERFLOW| R     | RX FIFO underflow            |
 | 6      | TIMEOUT         | R      | Transfer timeout             |

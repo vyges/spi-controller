@@ -114,16 +114,20 @@ word starts and hold until it completes.
 - Bit 0 EN: a word may start.
 - Bit 1 TX_EN: words are taken from the TX FIFO.
 - Bit 2 RX_EN: received words are written to the RX FIFO.
-- Bit 3 CS_EN: drive the chip selects in SS (*per word*); with CS_EN = 0 no chip select falls.
+- Bit 3 CS_EN: drive the chip selects in SS (*per frame*, see chip select timing); with CS_EN = 0 no chip select
+  falls.
+- Bit 4 CS_HOLD: hold chip select low after this word, so the next word continues the same chip-select frame
+  (*per word*, reset 0). See chip select timing.
 - Bit 5 LOOPBACK: MISO is taken from MOSI (*per word*).
 - Bit 7 POWER_DOWN: gate the clock while idle with both FIFOs empty.
-- Bits 11:8 SS: chip select mask; a 1 drives that `spi_csn_o` bit low (*per word*). Several may be set.
+- Bits 11:8 SS: chip select mask; a 1 drives that `spi_csn_o` bit low (*per frame*). Several may be set.
 - Bits 12, 13, 19:16: error recovery, auto retry and retry count (not covered by the formal campaign).
 
 **STAT (0x04)**, read only
-- Bit 0 TX FIFO full; bit 1 RX FIFO empty; bit 2 busy (a word is in progress); bit 4 TX FIFO overflow and bit 5
-  RX FIFO underflow (sticky, cleared by reading STAT); bit 6 timeout; bits 15:8 TX FIFO level; bits 23:16 RX FIFO
-  level.
+- Bit 0 TX FIFO full; bit 1 RX FIFO empty; bit 2 busy (a word is in progress); bit 3 CS_ACTIVE (a word is in
+  progress or a chip-select frame is held open; CS_ACTIVE = 1 with busy = 0 means chip select is held between
+  words); bit 4 TX FIFO overflow and bit 5 RX FIFO underflow (sticky, cleared by reading STAT); bit 6 timeout;
+  bits 15:8 TX FIFO level; bits 23:16 RX FIFO level.
 
 **TXDATA (0x08)**, write only: the word enters the TX FIFO in the write access. 8- and 16-bit words use the low
 bits; MSB is sent first.
@@ -142,12 +146,31 @@ bits; MSB is sent first.
 **MODE (0x1C)**, reset mode 0 with the word width of `DATA_WIDTH`
 - Bit 0 CPOL, bit 1 CPHA (*per word*).
 - Bits 3:2 word width: 00 = 8, 01 = 16, 1x = 32 bits (*per word*).
-- Bits 15:8 CS delay: clock cycles from chip select falling to the first SCLK half period (*per word*).
+- Bits 15:8 CS delay: clock cycles from chip select falling to the first SCLK half period (*per word*, applied
+  only to a frame's first word).
 
-**Chip select timing.** Chip select is low only while one word is in progress and rises about two clock cycles
-after the word's last SCLK edge; there is no setting to hold it across words or to lengthen the end gap. A
-transaction longer than 32 bits (for example a multi-byte burst read) therefore cannot be sent as one chip-select
-frame.
+**Chip select timing.** A chip-select frame starts when a word starts with no frame open: chip select falls
+on the chip selects in SS (if CS_EN is set), and after CS delay cycles the first SCLK half period begins. A word
+that completes with CS_HOLD = 0 ends the frame: chip select rises about two clock cycles after the word's last
+SCLK edge. With CS_HOLD = 0 on every word (the reset value) each word is its own frame, as in earlier releases.
+
+A word that completes with CS_HOLD = 1 holds the frame open: chip select stays low, without a glitch, and SCLK
+stays at the frame's CPOL. The next word continues the frame:
+- It keeps the frame's chip-select mask: SS and CS_EN are taken only by a frame's first word, so writing them
+  inside a frame has no effect until the frame ends.
+- It starts without the CS delay (chip select is already low).
+- Its CPHA, width, divider, loopback and CS_HOLD are its own (*per word*). CPOL cannot change inside a frame:
+  changing MODE.CPOL releases a held frame (below) before SCLK moves, so SCLK never changes level between words
+  while chip select is low, and the next word starts a new frame.
+
+While a frame is held and no word is in progress or starting, the frame is released (chip select rises in the
+next cycle, no dummy word needed) when CTRL.CS_HOLD or CTRL.EN is cleared, or when MODE.CPOL is changed.
+Clearing CS_HOLD while words are still queued instead makes the next word to start the last word of the frame.
+Clearing TX_EN, or an empty TX FIFO, does not release a frame. STAT.CS_ACTIVE shows whether a frame is open.
+
+A transaction longer than 32 bits, such as a multi-byte burst read, is sent as one frame: set CS_HOLD, write
+the words to TXDATA, wait until the TX FIFO is empty and STAT.busy reads 0, then clear CS_HOLD (or send the last
+word with CS_HOLD = 0).
 
 ## SPI Modes
 

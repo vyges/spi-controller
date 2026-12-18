@@ -267,7 +267,7 @@ The interrupt interface provides notification of SPI controller events:
 | 1 | TX_EN | R/W | Enable transmitter |
 | 2 | RX_EN | R/W | Enable receiver |
 | 3 | CS_EN | R/W | Enable chip select |
-| 4 | DMA_EN | R/W | Enable DMA mode |
+| 4 | CS_HOLD | R/W | Hold chip select low after the word (see README, chip select timing) |
 | 5 | LOOPBACK | R/W | Enable loopback mode |
 | 6-7 | Reserved | - | Reserved |
 | 8-15 | TX_FIFO_THRESH | R/W | TX FIFO threshold |
