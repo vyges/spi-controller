@@ -83,7 +83,7 @@ module spi_protocol_engine #(
     always_ff @(posedge clk_i or negedge reset_n_i) begin
         if (!reset_n_i) begin
             clk_counter <= '0;
-            spi_clk_internal <= cpol;  // Start with idle state
+            spi_clk_internal <= 1'b0;  // Idle level of CPOL at its reset value (MODE resets to 0); a reset value must be a constant
         end else if (enable_i && busy_o) begin
             if (clk_counter >= baud_div_i - 1) begin
                 clk_counter <= '0;
